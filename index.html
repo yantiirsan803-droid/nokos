@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Nokos – Nomor Virtual & OTP</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700&family=IBM+Plex+Sans:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef3f1;--card:#fff;--ink:#14231f;--mute:#5d6f69;--line:#d3dedb;--acc:#0b7a5c;--acc-ink:#fff;--warn:#b4421f;--sms:#f7faf9}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1a17;--card:#172521;--ink:#e6f1ed;--mute:#8ea39c;--line:#273934;--acc:#3ccf9e;--acc-ink:#06241b;--warn:#ff9b78;--sms:#122019}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 "IBM Plex Sans",system-ui,sans-serif;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+.wrap{max-width:520px;margin:0 auto;padding:20px 16px 48px}
+h1{font:700 28px/1.15 "Bricolage Grotesque",system-ui,sans-serif;margin:8px 0 4px}
+.sub{color:var(--mute);margin:0 0 20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+label{display:block;font-size:14px;color:var(--mute);margin:0 0 6px}
+select,button{font:inherit;width:100%;border-radius:10px;border:1px solid var(--line);padding:12px;background:var(--card);color:var(--ink)}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}
+button.go{background:var(--acc);color:var(--acc-ink);border:0;font-weight:500;cursor:pointer}
+button.go:disabled{opacity:.5}
+button.ghost{cursor:pointer}
+button:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.num{font:700 26px "Bricolage Grotesque",sans-serif;letter-spacing:.5px;word-break:break-all}
+.meta{color:var(--mute);font-size:14px}
+.otp{font:700 40px "Bricolage Grotesque",sans-serif;color:var(--acc);letter-spacing:3px;margin:8px 0}
+.sms{background:var(--sms);border:1px solid var(--line);border-radius:10px;padding:10px;font-size:14px;white-space:pre-wrap;word-break:break-word}
+.err{color:var(--warn);font-size:14px;margin-top:8px}
+.acts{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.hide{display:none}
+.item{display:flex;justify-content:space-between;gap:8px;padding:10px 0;border-top:1px solid var(--line);font-size:14px}
+.item:first-child{border-top:0}
+.item b{font-weight:500}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <h1>Nokos</h1>
+  <p class="sub">Ambil nomor virtual, tunggu SMS masuk, kode OTP muncul otomatis.</p>
+
+  <section class="card" id="form">
+    <div class="row">
+      <div><label for="svc">Layanan</label><select id="svc"><option>WhatsApp</option></select></div>
+      <div><label for="cty">Negara</label><select id="cty"><option>Indonesia</option></select></div>
+    </div>
+    <button class="go" id="buy">Minta nomor</button>
+    <div class="err hide" id="err" role="alert"></div>
+  </section>
+
+  <section class="card hide" id="active" aria-live="polite">
+    <div class="meta" id="svcName"></div>
+    <div class="num" id="number"></div>
+    <div class="meta" id="status">Menunggu SMS…</div>
+    <div class="otp hide" id="otp"></div>
+    <div class="sms hide" id="msg"></div>
+    <div class="acts">
+      <button class="ghost" id="copyNum">Salin nomor</button>
+      <button class="ghost" id="copyOtp" disabled>Salin OTP</button>
+    </div>
+    <div class="acts" style="grid-template-columns:1fr">
+      <button class="ghost" id="rel">Lepas nomor</button>
+    </div>
+  </section>
+
+  <section class="card hide" id="histCard">
+    <label>Riwayat sesi ini</label>
+    <div id="hist"></div>
+  </section>
+</main>
+
+<script>
+// Kalau di-host di Vercel dengan api/zel.js, biarkan "/api/zel". Untuk panggil langsung: ganti ke mode direct.
+const PROXY = "/api/zel";
+const api = async (path, opt = {}, params = {}) => {
+  const qs = new URLSearchParams({ path, ...params }).toString();
+  const r = await fetch(`${PROXY}?${qs}`, {
+    method: opt.body ? "POST" : "GET",
+    headers: { "Content-Type": "application/json" },
+    body: opt.body ? JSON.stringify(opt.body) : undefined,
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.success === false || j.error) throw new Error(j.message || j.error || `HTTP ${r.status}`);
+  return j;
+};
+
+const $ = id => document.getElementById(id);
+let current = null, timer = null, history = [];
+
+const showErr = m => { $("err").textContent = m || ""; $("err").classList.toggle("hide", !m); };
+
+async function loadOptions() {
+  try {
+    const s = await api("services");
+    const list = Array.isArray(s) ? s : (s.services || []);
+    const names = list.map(x => typeof x === "string" ? x : (x.name || x.service)).filter(Boolean);
+    if (names.length) $("svc").innerHTML = names.map(n => `<option>${n}</option>`).join("");
+  } catch {}
+  await loadCountries();
+}
+async function loadCountries() {
+  try {
+    const c = await api("countries", {}, { service: $("svc").value });
+    const list = (c.countries || []).map(x => ({ name: x.name, count: x.count, flag: x.flag }));
+    if (list.length) $("cty").innerHTML = list.map(x => `<option value="${x.name}">${x.flag || ""} ${x.name} (${x.count})</option>`).join("");
+    else $("cty").innerHTML = "<option value='Indonesia'>Indonesia</option>";
+  } catch {}
+}
+$("svc").addEventListener("change", loadCountries);
+
+$("buy").onclick = async () => {
+  showErr("");
+  $("buy").disabled = true;
+  try {
+    const d = await api("request_number", { body: { service: $("svc").value, country: $("cty").value } });
+    const number = d.number || (d.data && d.data.number);
+    if (!number) throw new Error(d.message || "Stok nomor kosong, coba negara lain.");
+    current = { number, service: $("svc").value, started: Date.now(), otp: "" };
+    $("svcName").textContent = `${current.service} · ${$("cty").value}`;
+    $("number").textContent = number;
+    $("status").textContent = "Menunggu SMS…";
+    $("otp").classList.add("hide"); $("msg").classList.add("hide"); $("copyOtp").disabled = true;
+    $("active").classList.remove("hide");
+    poll();
+  } catch (e) { showErr(e.message); }
+  $("buy").disabled = false;
+};
+
+function poll() {
+  clearInterval(timer);
+  timer = setInterval(async () => {
+    if (!current) return clearInterval(timer);
+    if (Date.now() - current.started > 180000) {
+      clearInterval(timer);
+      $("status").textContent = "Waktu habis. Lepas nomor dan coba lagi.";
+      return;
+    }
+    try {
+      const clean = current.number.replace(/\D/g, "");
+      const d = await api("latest_otp", {}, { number: clean });
+      const code = d.otp || d.otp_code;
+      if (code) {
+        clearInterval(timer);
+        current.otp = code;
+        $("otp").textContent = code; $("otp").classList.remove("hide");
+        const m = d.full_message || d.message;
+        if (m) { $("msg").textContent = m; $("msg").classList.remove("hide"); }
+        $("status").textContent = "OTP diterima.";
+        $("copyOtp").disabled = false;
+        history.unshift({ n: current.number, s: current.service, o: code });
+        renderHist();
+      }
+    } catch {}
+  }, 4000);
+}
+
+function renderHist() {
+  $("histCard").classList.toggle("hide", !history.length);
+  $("hist").innerHTML = history.map(h => `<div class="item"><b>${h.s}</b><span>${h.n}</span><span>${h.o}</span></div>`).join("");
+}
+
+const copy = async (t, btn) => { try { await navigator.clipboard.writeText(t); const o = btn.textContent; btn.textContent = "Tersalin"; setTimeout(() => btn.textContent = o, 1200); } catch {} };
+$("copyNum").onclick = e => current && copy(current.number, e.target);
+$("copyOtp").onclick = e => current && current.otp && copy(current.otp, e.target);
+
+$("rel").onclick = async () => {
+  if (!current) return;
+  clearInterval(timer);
+  try { await api("release_number", { body: { number: current.number } }); } catch {}
+  current = null;
+  $("active").classList.add("hide");
+};
+
+loadOptions();
+</script>
+</body>
+</html>
